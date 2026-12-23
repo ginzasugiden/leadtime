@@ -736,6 +736,7 @@ document.addEventListener('change', function(e) {
 document.getElementById('btn-apply').addEventListener('click', function() {
   var rows = document.querySelectorAll('#lt-results tr[data-manage-number]');
   var changedItems = [];
+  var changedSelects = []; // changedItems と同じ並び
   rows.forEach(function(row, index) {
     var chk = row.querySelector('.row-chk');
     if (!chk || !chk.checked) return;
@@ -752,6 +753,10 @@ document.getElementById('btn-apply').addEventListener('click', function() {
     }
     if (item.normalDeliveryTimeId !== undefined || item.backOrderDeliveryTimeId !== undefined) {
       changedItems.push(item);
+      changedSelects.push([
+        { el: normalSelect, sent: item.normalDeliveryTimeId },
+        { el: backorderSelect, sent: item.backOrderDeliveryTimeId }
+      ]);
     }
   });
   if (changedItems.length === 0) {
@@ -766,6 +771,16 @@ document.getElementById('btn-apply').addEventListener('click', function() {
       applyBtn.disabled = false;
       if (data.error) { showStatus(document.getElementById('apply-status'), 'error', data.error); return; }
       var results = data.results || [];
+      // 成功した行は「変更前の値」を更新後の値に揃える（再検索なしの続けての変更を正しく検知するため）
+      results.forEach(function(r, i) {
+        if (!r.success || !changedSelects[i]) return;
+        changedSelects[i].forEach(function(s) {
+          if (!s.el || s.sent === undefined) return;
+          var saved = s.sent === null ? '' : String(s.sent);
+          s.el.setAttribute('data-original', saved);
+          s.el.style.backgroundColor = (s.el.value !== saved) ? '#fff3cd' : '';
+        });
+      });
       var ok = results.filter(function(r) { return r.success; }).length;
       var ng = results.length - ok;
       showStatus(document.getElementById('apply-status'), ng > 0 ? 'error' : 'info',

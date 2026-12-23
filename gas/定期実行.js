@@ -110,8 +110,20 @@ function scheduledLeadTimeUpdater() {
             headers: { 'Authorization': authHeader },
             muteHttpExceptions: true
           });
+          const invCode = invResp.getResponseCode();
+          if (invCode !== 200) {
+            // 現在値が不明なまま PUT すると在庫0・LT未設定で上書きしてしまうため中止
+            logs.push([timestamp, sid, manageNum + '/' + variantId, ltName, '現在値の取得失敗(' + invCode + ')']);
+            Utilities.sleep(800);
+            continue;
+          }
           const invJson = JSON.parse(invResp.getContentText());
           const quantity = ('quantity' in invJson) ? invJson.quantity : 0;
+
+          // PUT は operationLeadTime を丸ごと置き換えるため、在庫切れ時LTは現在値を引き継ぐ
+          const operationLeadTime = { normalDeliveryTimeId: Number(ltId) };
+          const currentBackOrder = invJson.operationLeadTime && invJson.operationLeadTime.backOrderDeliveryTimeId;
+          if (currentBackOrder) operationLeadTime.backOrderDeliveryTimeId = Number(currentBackOrder);
 
           const putResp = UrlFetchApp.fetch(invUrl, {
             method: 'put',
@@ -119,7 +131,7 @@ function scheduledLeadTimeUpdater() {
             payload: JSON.stringify({
               mode: 'ABSOLUTE',
               quantity: quantity,
-              operationLeadTime: { normalDeliveryTimeId: Number(ltId) }
+              operationLeadTime: operationLeadTime
             }),
             muteHttpExceptions: true
           });

@@ -389,7 +389,8 @@ function getLeadTimeListJson_(authHeader) {
  * @param {string} manageNumber - 商品管理番号
  * @param {string} variantId - バリエーションID
  * @param {string} authHeader - ESA認証ヘッダー
- * @returns {object} { normalDeliveryTimeId, backOrderDeliveryTimeId, quantity }
+ * @returns {object} { ok, status, normalDeliveryTimeId, backOrderDeliveryTimeId, quantity }
+ *   ok=false の場合、LT・在庫数は「取得できなかった」だけなので更新の元データに使わないこと
  */
 function fetchInventoryLT_(manageNumber, variantId, authHeader) {
   var url = 'https://api.rms.rakuten.co.jp/es/2.1/inventories/manage-numbers/' +
@@ -413,6 +414,8 @@ function fetchInventoryLT_(manageNumber, variantId, authHeader) {
     if (status === 200) {
       var json = JSON.parse(response.getContentText());
       var result = {
+        ok: true,
+        status: status,
         quantity: json.quantity || 0,
         normalDeliveryTimeId: null,
         backOrderDeliveryTimeId: null
@@ -428,11 +431,11 @@ function fetchInventoryLT_(manageNumber, variantId, authHeader) {
       return result;
     } else {
       Logger.log('[fetchInventoryLT_] error: ' + response.getContentText().substring(0, 200));
-      return { quantity: 0, normalDeliveryTimeId: null, backOrderDeliveryTimeId: null };
+      return { ok: false, status: status, quantity: 0, normalDeliveryTimeId: null, backOrderDeliveryTimeId: null };
     }
   } catch (e) {
     Logger.log('[fetchInventoryLT_] exception: ' + e.message);
-    return { quantity: 0, normalDeliveryTimeId: null, backOrderDeliveryTimeId: null };
+    return { ok: false, status: e.message, quantity: 0, normalDeliveryTimeId: null, backOrderDeliveryTimeId: null };
   }
 }
 
@@ -574,8 +577,10 @@ function searchItemsJson_(keyword, authHeader) {
  * Sheet版 updateInventoryAndLeadTime() と同じAPI
  * { manageNumber, variantId, normalDeliveryTimeId, backOrderDeliveryTimeId }
  *
- * 1. GET で現在の在庫数を取得
- * 2. PUT で在庫数を維持しつつ operationLeadTime を更新
+ * PUT は operationLeadTime を丸ごと置き換えるため、送らなかった項目は未設定になる。
+ * 1. GET で現在の在庫数・LTを取得（失敗時は PUT しない）
+ * 2. 項目なし(undefined)=現在値を維持 / null=未設定にする / 値あり=変更
+ * 3. PUT で在庫数を維持しつつ operationLeadTime を更新
  */
 function updateLeadTimeJson_(items, authHeader) {
   var results = [];
@@ -587,19 +592,31 @@ function updateLeadTimeJson_(items, authHeader) {
 
     Logger.log('[updateLeadTimeJson_] processing ' + manageNumber + ' variant=' + variantId);
 
-    // Step 1: 現在の在庫情報を取得（在庫数を維持するため）
+    // Step 1: 現在の在庫情報を取得（在庫数と未変更のLTを維持するため）
     var current = fetchInventoryLT_(manageNumber, variantId, authHeader);
+    if (!current.ok) {
+      // 現在値が不明なまま PUT すると在庫0・LT未設定で上書きしてしまうため中止
+      Logger.log('[updateLeadTimeJson_] skip PUT: 現在値の取得失敗 status=' + current.status);
+      results.push({
+        manageNumber: manageNumber,
+        variantId: variantId,
+        success: false,
+        status: '現在値の取得失敗(' + current.status + ')'
+      });
+      Utilities.sleep(1500);
+      continue;
+    }
 
     // Step 2: operationLeadTime を組み立て
-    var newNormal = item.normalDeliveryTimeId != null ? item.normalDeliveryTimeId : null;
-    var newBackOrder = item.backOrderDeliveryTimeId != null ? item.backOrderDeliveryTimeId : null;
+    var newNormal = item.normalDeliveryTimeId !== undefined ? item.normalDeliveryTimeId : current.normalDeliveryTimeId;
+    var newBackOrder = item.backOrderDeliveryTimeId !== undefined ? item.backOrderDeliveryTimeId : current.backOrderDeliveryTimeId;
 
     var operationLeadTime = {};
     if (newNormal != null) operationLeadTime.normalDeliveryTimeId = Number(newNormal);
     if (newBackOrder != null) operationLeadTime.backOrderDeliveryTimeId = Number(newBackOrder);
 
-    Logger.log('[updateLeadTimeJson_] normalDeliveryTimeId=' + (newNormal || 'unchanged') +
-      ' backOrderDeliveryTimeId=' + (newBackOrder || 'unchanged'));
+    Logger.log('[updateLeadTimeJson_] normalDeliveryTimeId=' + (newNormal || '未設定') +
+      ' backOrderDeliveryTimeId=' + (newBackOrder || '未設定'));
 
     // Step 3: inventories API に PUT
     var url = 'https://api.rms.rakuten.co.jp/es/2.1/inventories/manage-numbers/' +
